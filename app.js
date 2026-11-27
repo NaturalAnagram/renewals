@@ -24,10 +24,6 @@ const TEMPLATES = [
 ];
 
 const STATUS_LABEL = { expired: 'Expired', soon: 'Renew now', upcoming: 'Coming up', ok: 'OK' };
-// "Coming up" starts at twice the reminder window, with the extra lead time kept between 30 and 90 days.
-const UPCOMING_MIN = 30, UPCOMING_MAX = 90;
-// List order: most urgent status first, then soonest expiry within each status.
-const STATUS_RANK = { expired: 0, soon: 1, upcoming: 2, ok: 3 };
 
 // Status icons, so statuses differ by shape as well as color.
 const svg = body => `<svg class="si" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -46,7 +42,7 @@ const now = () => new Date().toISOString();
 
 let items = loadItems();
 let deleted = loadDeleted();
-const ui = { open: null, status: '', category: '', query: '', editing: null };
+const ui = { open: null, status: '', category: '', query: '', editing: null, pendingOpen: null };
 
 // ---------- storage ----------
 
@@ -78,70 +74,19 @@ function saveItems({ fromSync = false } = {}) {
   if (!fromSync && typeof queueSync === 'function') queueSync();
 }
 
-// ---------- dates (local time, day precision) ----------
-
-function today() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
-
-function parseDate(iso) {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d);
-}
-
-function toIso(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 function formatDate(iso) {
   return parseDate(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
-function daysUntil(iso) {
-  return Math.round((parseDate(iso) - today()) / 86400000);
-}
-
-// Adds months, clamping to the end of shorter months (Jan 31 + 1 mo → Feb 28/29).
-function addMonths(iso, months) {
-  const d = parseDate(iso);
-  const day = d.getDate();
-  d.setDate(1);
-  d.setMonth(d.getMonth() + months);
-  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-  d.setDate(Math.min(day, lastDay));
-  return toIso(d);
-}
-
-function relative(days) {
-  if (days === 0) return 'today';
-  const a = Math.abs(days);
-  const text = a < 60 ? `${a} day${a === 1 ? '' : 's'}`
-    : a < 730 ? `${Math.round(a / 30.4)} mo`
-    : `${(a / 365).toFixed(1)} yr`;
-  return days < 0 ? `${text} ago` : `in ${text}`;
-}
-
-function cycleText(months) {
-  if (months % 12 === 0) return `${months / 12} year${months === 12 ? '' : 's'}`;
-  return `${months} month${months === 1 ? '' : 's'}`;
-}
-
-// ---------- status ----------
-
-function statusOf(item) {
-  const days = daysUntil(item.expires);
-  if (days < 0) return 'expired';
-  const remind = Number(item.remind) || 0;
-  if (days <= remind) return 'soon';
-  if (days <= remind + Math.min(Math.max(remind, UPCOMING_MIN), UPCOMING_MAX)) return 'upcoming';
-  return 'ok';
 }
 
 // ---------- rendering ----------
 
 function render() {
+  if (ui.pendingOpen && items.some(x => x.id === ui.pendingOpen)) {
+    const id = ui.pendingOpen;
+    ui.pendingOpen = null;
+    openItemById(id);
+    return;
+  }
   $('#today').textContent = 'Today · ' +
     today().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   renderStats();
@@ -192,15 +137,25 @@ function renderItem(it) {
   const cat = CATEGORIES[it.category] || CATEGORIES.other;
   const open = ui.open === it.id;
   const cycle = Number(it.cycle) || 0;
+  const url = safeUrl(it.url);
+  const history = Array.isArray(it.history) && it.history.length
+    ? `<ul class="history-list">${it.history.map((h, i) => `
+        <li>
+          <span>${formatDate(h.renewedOn)}</span>
+          <span class="muted">${formatDate(h.from)} → ${formatDate(h.to)}</span>
+          ${i === 0 ? `<button class="link" data-undo-renew="${it.id}">↺ Undo</button>` : ''}
+        </li>`).join('')}</ul>`
+    : '';
 
   const details = [
     ['Provider', esc(it.provider)],
     ['Phone', it.phone && `<a href="tel:${esc(it.phone.replace(/[^\d+]/g, ''))}">${esc(it.phone)}</a>`],
-    ['Link', it.url && `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url.replace(/^https?:\/\//, ''))}</a>`],
+    ['Link', url && `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a>`],
     ['Expires', formatDate(it.expires)],
     ['Renews', cycle ? `every ${cycleText(cycle)}` : 'one-time'],
     ['Reminder', `${Number(it.remind) || 0} days before`],
     ['Notes', esc(it.notes)],
+    ['History', history],
   ].filter(([, v]) => v);
 
   return `
@@ -216,7 +171,7 @@ function renderItem(it) {
       <div class="details">
         <dl>${details.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
         <div class="actions">
-          ${it.url ? `<a class="btn primary" href="${esc(it.url)}" target="_blank" rel="noopener">Renew ↗</a>` : ''}
+          ${url ? `<a class="btn primary" href="${esc(url)}" target="_blank" rel="noopener">Renew ↗</a>` : ''}
           ${cycle ? `<button data-renew="${it.id}">✓ Mark renewed</button>` : ''}
           <button data-edit="${it.id}">Edit</button>
           <button class="danger" data-delete="${it.id}">Delete</button>
@@ -288,6 +243,17 @@ form.addEventListener('submit', e => {
   e.preventDefault();
   const data = Object.fromEntries(new FormData(form));
   data.name = data.name.trim();
+  const rawUrl = (data.url || '').trim();
+  if (rawUrl) {
+    const normalized = normalizeUrl(rawUrl);
+    if (!normalized) {
+      tell('Please enter a valid web link (for example, progressive.com or https://example.com).');
+      return;
+    }
+    data.url = normalized;
+  } else {
+    data.url = '';
+  }
   data.cycle = Number(data.cycle) || 0;
   data.remind = Number(data.remind) || 0;
   data.updatedAt = now();
@@ -309,7 +275,7 @@ $('#cancelEdit').addEventListener('click', () => $('#editDlg').close());
 // ---------- list & filter interactions ----------
 
 document.addEventListener('click', async e => {
-  const el = e.target.closest('[data-toggle],[data-edit],[data-delete],[data-renew],[data-status],[data-action]');
+  const el = e.target.closest('[data-toggle],[data-edit],[data-delete],[data-renew],[data-undo-renew],[data-status],[data-action]');
   if (!el) return;
   const d = el.dataset;
 
@@ -327,6 +293,8 @@ document.addEventListener('click', async e => {
     }
   } else if (d.renew) {
     await markRenewed(items.find(x => x.id === d.renew));
+  } else if (d.undoRenew) {
+    await undoRenewal(items.find(x => x.id === d.undoRenew));
   } else if (d.status) {
     ui.status = ui.status === d.status ? '' : d.status;
     render();
@@ -340,15 +308,53 @@ document.addEventListener('click', async e => {
 });
 
 async function markRenewed(it) {
-  // Roll forward one cycle from the current expiry; if it's long overdue, keep rolling until it's in the future.
-  let next = addMonths(it.expires, it.cycle);
-  while (daysUntil(next) < 0) next = addMonths(next, it.cycle);
+  if (!it) return;
+  const next = nextRenewalDate(it.expires, it.cycle);
   if (await ask(`Mark "${it.name}" as renewed?\n\nNew expiry: ${formatDate(next)}\n(You can edit the exact date afterwards.)`, { ok: 'Mark renewed' })) {
-    it.expires = next;
-    it.updatedAt = now();
+    const updated = { ...applyRenewal(it), updatedAt: now() };
+    items = items.map(x => x.id === it.id ? updated : x);
     saveItems();
     render();
   }
+}
+
+async function undoRenewal(it) {
+  if (!it?.history?.length) return;
+  const latest = it.history[0];
+  if (await ask(`Undo the last renewal for "${it.name}"?\n\nExpiry will return to ${formatDate(latest.from)}.`, { ok: 'Undo renewal' })) {
+    const result = undoLastRenewal(it);
+    if (!result) return;
+    const updated = { ...result.item, updatedAt: now() };
+    items = items.map(x => x.id === it.id ? updated : x);
+    saveItems();
+    render();
+  }
+}
+
+function openItemById(id) {
+  if (!id) return;
+  if (!items.some(x => x.id === id)) {
+    ui.pendingOpen = id;
+    return;
+  }
+  ui.pendingOpen = null;
+  ui.status = '';
+  ui.category = '';
+  ui.query = '';
+  $('#search').value = '';
+  $('#catFilter').value = '';
+  ui.open = id;
+  render();
+  const row = document.querySelector(`[data-toggle="${CSS.escape(id)}"]`);
+  row?.closest('.item')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function handleItemHash() {
+  const match = /^#item=(.+)$/.exec(location.hash);
+  if (!match) return;
+  const id = decodeURIComponent(match[1]);
+  history.replaceState(null, '', location.pathname + location.search);
+  openItemById(id);
 }
 
 $('#search').addEventListener('input', e => { ui.query = e.target.value; render(); });
@@ -383,13 +389,19 @@ $('#fileIn').addEventListener('change', async e => {
   try {
     const data = JSON.parse(await file.text());
     const incoming = (Array.isArray(data) ? data : data.items || [])
-      .filter(x => x && typeof x.name === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x.expires));
+      .filter(x => x && typeof x.name === 'string' && ISO_DATE_RE.test(x.expires));
     if (!incoming.length) throw new Error('no items');
 
     const replace = items.length === 0 || await ask(
       `Found ${incoming.length} item(s).\n\nReplace your current ${items.length} item(s), or add them to your list?`,
       { ok: 'Replace', cancel: 'Add to list' });
-    const cleaned = incoming.map(x => ({ ...x, id: replace && x.id ? x.id : uid(), updatedAt: now() }));
+    const cleaned = incoming.map(x => {
+      const item = { ...x, id: replace && x.id ? x.id : uid(), url: safeUrl(x.url), updatedAt: now() };
+      const history = sanitizeHistory(x.history);
+      if (history) item.history = history;
+      else delete item.history;
+      return item;
+    });
     if (replace) removeItems(items.map(x => x.id).filter(id => !cleaned.some(x => x.id === id)));
     items = items.filter(x => !cleaned.some(c => c.id === x.id)).concat(cleaned);
     cleaned.forEach(x => delete deleted[x.id]);
@@ -402,58 +414,9 @@ $('#fileIn').addEventListener('change', async e => {
 });
 
 $('#exportIcs').addEventListener('click', () => {
-  const upcoming = items.filter(it => daysUntil(it.expires) >= 0);
-  if (!upcoming.length) return tell('No upcoming items to export.');
-
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
-  const icsText = s => String(s || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\r?\n/g, '\\n');
-  // Alert at 9 AM, `days` before the (all-day) expiry. Relative to the event's midnight start.
-  const icsTrigger = days => days > 0 ? `-P${days - 1}DT15H` : 'PT9H';
-  // RFC 5545: lines over 75 octets are folded with CRLF + space, without splitting a UTF-8 character.
-  const utf8Len = s => new TextEncoder().encode(s).length;
-  const fold = line => {
-    const out = [];
-    let cur = '', limit = 75;
-    for (const ch of line) {
-      if (utf8Len(cur + ch) > limit) { out.push(cur); cur = ''; limit = 74; }
-      cur += ch;
-    }
-    out.push(cur);
-    return out.join('\r\n ');
-  };
-
-  const events = upcoming.map(it => {
-    const start = it.expires.replace(/-/g, '');
-    const nextDay = new Date(parseDate(it.expires));
-    nextDay.setDate(nextDay.getDate() + 1);
-    const description = [
-      it.provider && `Provider: ${it.provider}`,
-      it.phone && `Phone: ${it.phone}`,
-      it.url && `Renew: ${it.url}`,
-      it.notes,
-    ].filter(Boolean).join('\n');
-
-    return [
-      'BEGIN:VEVENT',
-      `UID:${it.id}@renewals`,
-      `DTSTAMP:${stamp}`,
-      `DTSTART;VALUE=DATE:${start}`,
-      `DTEND;VALUE=DATE:${toIso(nextDay).replace(/-/g, '')}`,
-      `SUMMARY:${icsText('Expires: ' + it.name)}`,
-      description && `DESCRIPTION:${icsText(description)}`,
-      it.url && `URL:${it.url}`,
-      'BEGIN:VALARM',
-      'ACTION:DISPLAY',
-      `DESCRIPTION:${icsText(`Renew ${it.name}`)}`,
-      `TRIGGER:${icsTrigger(Number(it.remind) || 0)}`,
-      'END:VALARM',
-      'END:VEVENT',
-    ].filter(Boolean).map(fold).join('\r\n');
-  });
-
-  download('renewals.ics',
-    ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Renewals//EN', 'CALSCALE:GREGORIAN', ...events, 'END:VCALENDAR'].join('\r\n'),
-    'text/calendar');
+  const ics = buildIcs(items);
+  if (!ics) return tell('No upcoming items to export.');
+  download('renewals.ics', ics, 'text/calendar');
 });
 
 function loadSamples() {
@@ -493,6 +456,13 @@ $('#clearAll').addEventListener('click', async () => {
 });
 
 render();
+handleItemHash();
+window.addEventListener('hashchange', handleItemHash);
 
 // Offline support for the installed app (see sw.js).
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js');
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data?.type === 'open-item') openItemById(e.data.id);
+  });
+}

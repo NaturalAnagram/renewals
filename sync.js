@@ -54,30 +54,7 @@ async function syncOnce() {
     const { data: rows, error } = await sb.from('items').select('id, data, updated_at, deleted');
     if (error) throw error;
 
-    const time = s => Date.parse(s) || 0;
-    const remote = new Map(rows.map(r => [r.id, r]));
-    const local = new Map(items.map(it => [it.id, it]));
-    const ids = new Set([...remote.keys(), ...local.keys(), ...Object.keys(deleted)]);
-    const merged = [];
-    const push = [];
-
-    for (const id of ids) {
-      const l = local.get(id);
-      const r = remote.get(id);
-      const localTime = l ? time(l.updatedAt) : id in deleted ? time(deleted[id]) : -1;
-      const remoteTime = r ? time(r.updated_at) : -1;
-
-      if (localTime > remoteTime) {
-        if (l) {
-          merged.push(l);
-          push.push({ user_id: userId, id, data: l, updated_at: l.updatedAt, deleted: false });
-        } else {
-          push.push({ user_id: userId, id, data: {}, updated_at: deleted[id], deleted: true });
-        }
-      } else if (r && !r.deleted) {
-        merged.push({ ...r.data, id, updatedAt: r.updated_at });
-      }
-    }
+    const { merged, push } = mergeSyncItems(items, deleted, rows, userId);
 
     if (push.length) {
       const { error } = await sb.from('items').upsert(push, { onConflict: 'user_id,id' });

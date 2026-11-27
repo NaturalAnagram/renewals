@@ -3,10 +3,10 @@
 // while online, and the cached copy is used when offline (or when the network is too slow).
 // Supabase API calls are never cached; sync.js handles being offline.
 
-const CACHE = 'renewals-v4';
+const CACHE = 'renewals-v5';
 const SUPABASE_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js';
 const SHELL = [
-  './', 'index.html', 'styles.css', 'app.js', 'sync.js', 'push.js', 'manifest.webmanifest',
+  './', 'index.html', 'styles.css', 'logic.js', 'app.js', 'sync.js', 'push.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png', SUPABASE_JS,
 ];
 const NETWORK_TIMEOUT_MS = 4000;
@@ -42,6 +42,7 @@ self.addEventListener('push', event => {
   event.waitUntil((async () => self.registration.showNotification(msg.title || 'Renewals', {
     body: msg.body || '',
     tag: msg.tag,
+    data: { itemId: msg.tag || '' },
     icon: await categoryIcon(msg.category),
   }))());
 });
@@ -74,13 +75,22 @@ async function categoryIcon(category) {
   }
 }
 
-// Tapping a reminder opens the app, or brings it forward if it's already open.
+// Tapping a reminder opens the app directly to that item, or focuses and expands it if already open.
 self.addEventListener('notificationclick', event => {
   event.notification.close();
+  const itemId = event.notification.data?.itemId || event.notification.tag || '';
+  const targetUrl = itemId
+    ? `${self.registration.scope}#item=${encodeURIComponent(itemId)}`
+    : self.registration.scope;
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windows => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async windows => {
       const open = windows.find(w => w.url.startsWith(self.registration.scope));
-      return open ? open.focus() : self.clients.openWindow(self.registration.scope);
+      if (open) {
+        await open.focus();
+        if (itemId) open.postMessage({ type: 'open-item', id: itemId });
+        return;
+      }
+      return self.clients.openWindow(targetUrl);
     }));
 });
 

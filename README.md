@@ -12,7 +12,7 @@ vehicle tabs, leases — showing when each one expires and how to renew it.
 - **Keep the renewal details in one place.** Each item can hold its provider, a renewal link (a
   one-tap **Renew ↗** button), a phone number (tap to call), and notes such as what to bring.
 - **Mark renewed.** Moves the expiry date forward by the item's renewal cycle (6 months, 1 year,
-  8 years and so on), so a renewed item goes back to OK.
+  8 years and so on), keeps a history of past renewals, and lets you undo if you tapped by mistake.
 - **Quick-start templates** for common items like auto insurance, a passport or vehicle tabs fill in
   the category, cycle and reminder for you.
 - **Search and filter** by name or category; the list is sorted by whatever expires soonest.
